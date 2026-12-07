@@ -12,6 +12,7 @@ import urllib.request
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
+ALLOWED_TABLES = {"tabla_ruta", "tabla_picking", "tabla_pedidos"}
 
 
 def load_env(path: pathlib.Path) -> dict[str, str]:
@@ -37,8 +38,14 @@ def get_config():
     )
 
 
-def supabase_get(resource: str, params: list[tuple[str, str]] | None = None, count_exact: bool = False):
-    """Consulta la REST API de Supabase usando la llave de servidor."""
+def supabase_request(
+    method: str,
+    resource: str,
+    params: list[tuple[str, str]] | None = None,
+    payload: object | None = None,
+    extra_headers: dict[str, str] | None = None,
+):
+    """Ejecuta una petición REST contra Supabase usando la llave de servidor."""
     supabase_url, supabase_key, _ = get_config()
     if not supabase_url or not supabase_key or "pega_aqui" in supabase_key:
         raise RuntimeError(
@@ -53,13 +60,17 @@ def supabase_get(resource: str, params: list[tuple[str, str]] | None = None, cou
         "apikey": supabase_key,
         "Authorization": f"Bearer {supabase_key}",
         "Accept": "application/json",
+        **(extra_headers or {}),
     }
-    if count_exact:
-        headers["Prefer"] = "count=exact"
+    data_bytes = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8")
+        data = json.loads(raw) if raw else []
         content_range = resp.headers.get("Content-Range", "")
         total = None
         if "/" in content_range:
@@ -67,6 +78,11 @@ def supabase_get(resource: str, params: list[tuple[str, str]] | None = None, cou
             if tail.isdigit():
                 total = int(tail)
         return data, total
+
+
+def supabase_get(resource: str, params: list[tuple[str, str]] | None = None, count_exact: bool = False):
+    extra = {"Prefer": "count=exact"} if count_exact else None
+    return supabase_request("GET", resource, params=params, extra_headers=extra)
 
 
 def split_vals(qs: dict[str, list[str]], key: str) -> list[str]:
@@ -280,6 +296,44 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
 
         super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith("/api/tabla/"):
+            self.send_json({"error": "Ruta no encontrada"}, status=404)
+            return
+
+        table = parsed.path.removeprefix("/api/tabla/").strip()
+        if table not in ALLOWED_TABLES:
+            self.send_json({"error": f"Tabla no permitida: {table}"}, status=400)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            rows = body.get("rows") if isinstance(body, dict) else None
+            if not isinstance(rows, list) or not rows:
+                self.send_json({"error": "Se requiere una lista 'rows' no vacía"}, status=400)
+                return
+
+            extra_headers = {"Prefer": "return=representation"}
+            params: list[tuple[str, str]] = []
+            if table in ("tabla_ruta", "tabla_picking"):
+                extra_headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+                params.append(("on_conflict", "emb"))
+
+            inserted_total = 0
+            for i in range(0, len(rows), 500):
+                batch = rows[i : i + 500]
+                res, _ = supabase_request("POST", table, params=params, payload=batch, extra_headers=extra_headers)
+                inserted_total += len(res) if isinstance(res, list) else len(batch)
+
+            self.send_json({"ok": True, "table": table, "inserted": inserted_total})
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            self.send_json({"error": f"Supabase HTTP {exc.code}: {err_body}"}, status=exc.code)
+        except (RuntimeError, ValueError, urllib.error.URLError) as exc:
+            self.send_json({"error": str(exc)}, status=500)
 
 
 if __name__ == "__main__":

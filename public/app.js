@@ -53,6 +53,13 @@ function fmtDatePe(iso) {
   return `${d}/${m}/${y}`;
 }
 
+function normCsvDate(val) {
+  const s = (val || "").trim();
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  return s;
+}
+
 function fmtMesLabel(ym) {
   if (!ym || !ym.includes("-")) return ym;
   const [y, m] = ym.split("-");
@@ -70,16 +77,17 @@ function showError(msg) {
   el.classList.remove("hidden");
 }
 
-function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, activeColor = "bg-sky-500 text-white border-sky-600") {
+function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, activeColor = "bg-sky-500 text-white border-sky-600", fullWidth = false) {
   const container = document.getElementById(containerId);
   const selected = state[stateKey];
+  const widthCls = fullWidth ? "block w-full" : "shrink-0";
   container.innerHTML = items
     .map((val) => {
       const active = selected.includes(val);
       const cls = active
         ? activeColor
         : "bg-sky-50 hover:bg-sky-100 text-slate-700 border-sky-200";
-      return `<button data-key="${stateKey}" data-val="${val}" class="px-2 py-1 rounded border text-[11px] font-medium text-left truncate transition ${cls}">${labelFn(val)}</button>`;
+      return `<button data-key="${stateKey}" data-val="${val}" class="${widthCls} px-2 py-1 rounded border text-[11px] leading-tight font-medium text-left truncate transition ${cls}">${labelFn(val)}</button>`;
     })
     .join("");
 
@@ -107,7 +115,7 @@ function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, a
 
 function renderAllSlicers() {
   renderSlicerButtons("slicerMes", filterOptions.meses, "mes", fmtMesLabel);
-  renderSlicerButtons("slicerStatus", ["PREPARADO", "REPROGRAMACION", "PENDIENTE"], "status");
+  renderSlicerButtons("slicerStatus", ["PREPARADO", "REPROGRAMACION", "PENDIENTE"], "status", (x) => x, "bg-sky-500 text-white border-sky-600", true);
   renderSlicerButtons("slicerRepro", ["NO", "SI"], "repro");
   renderSlicerButtons("slicerTipo", ["LOCAL", "PROVINCIA"], "tipo_des", (x) => x, "bg-pink-500 text-white border-pink-600");
 
@@ -118,10 +126,10 @@ function renderAllSlicers() {
   renderSlicerButtons("slicerDia", diasVisibles, "dia_de_carga", fmtDatePe);
 
   renderSlicerButtons("slicerEt", filterOptions.ets, "et");
-  renderSlicerButtons("slicerPlanilla", filterOptions.planillas, "planilla");
-  renderSlicerButtons("slicerFechaPk", filterOptions.fechas_pk, "picking_fecha_pk", fmtDatePe);
-  renderSlicerButtons("slicerPicking", filterOptions.pickings, "picking_pk");
-  renderSlicerButtons("slicerPlaca", filterOptions.placas, "ruta_placa");
+  renderSlicerButtons("slicerPlanilla", filterOptions.planillas, "planilla", (x) => x, "bg-sky-500 text-white border-sky-600", true);
+  renderSlicerButtons("slicerFechaPk", filterOptions.fechas_pk, "picking_fecha_pk", fmtDatePe, "bg-sky-500 text-white border-sky-600", true);
+  renderSlicerButtons("slicerPicking", filterOptions.pickings, "picking_pk", (x) => x, "bg-sky-500 text-white border-sky-600", true);
+  renderSlicerButtons("slicerPlaca", filterOptions.placas, "ruta_placa", (x) => x, "bg-sky-500 text-white border-sky-600", true);
 }
 
 function renderStatusTipo(rows) {
@@ -272,6 +280,158 @@ function exportCsv() {
   link.click();
 }
 
+// --- MODAL DE INSERCIÓN ---
+function showModalFeedback(msg, isError = false) {
+  const el = document.getElementById("modalFeedback");
+  el.textContent = msg;
+  el.className = isError
+    ? "rounded-md p-2.5 text-xs font-medium bg-red-50 border border-red-300 text-red-800"
+    : "rounded-md p-2.5 text-xs font-medium bg-emerald-50 border border-emerald-300 text-emerald-800";
+}
+
+async function sendRowsToTable(table, rows) {
+  const res = await fetch(`/api/tabla/${table}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rows }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Error al guardar");
+  return data.inserted;
+}
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function mapCsvToRows(table, text) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) throw new Error("El CSV no tiene filas de datos");
+  const header = parseCsvLine(lines[0]).map((h) => h.toUpperCase());
+  const dataLines = lines.slice(1).map(parseCsvLine);
+
+  if (table === "tabla_ruta") {
+    return dataLines.map((r) => ({
+      emb: Number(r[0]),
+      hora: r[1],
+      placa: r[2],
+      f_carga: normCsvDate(r[3]),
+    }));
+  }
+  if (table === "tabla_picking") {
+    return dataLines.map((r) => ({
+      emb: Number(r[0]),
+      pk: r[1],
+      fecha_pk: normCsvDate(r[2]),
+    }));
+  }
+  if (table === "tabla_pedidos") {
+    const hasEt = header[0] === "ET";
+    const off = hasEt ? 0 : -3;
+    return dataLines.map((r) => ({
+      et: hasEt ? r[0] : "",
+      tipo_des: hasEt ? r[1] : "",
+      repro: hasEt ? r[2] : "NO",
+      planilla: Number(r[3 + off]),
+      dia_de_carga: normCsvDate(r[4 + off]),
+      horario: r[5 + off],
+      codigo: Number(r[6 + off]),
+      cliente: r[7 + off],
+      factura_sap: Number(r[8 + off]),
+      factura_preimpresa: r[9 + off],
+      ciudad: r[10 + off],
+      direccion: r[11 + off],
+      c_p: r[12 + off],
+      cantidad: Number(r[13 + off]),
+      peso: Number(r[14 + off]),
+      cubicaje: Number(r[15 + off]),
+      valor_neto: Number(r[16 + off] || 0),
+    }));
+  }
+  return [];
+}
+
+document.getElementById("btnOpenModal").addEventListener("click", () => {
+  document.getElementById("modalFeedback").className = "hidden";
+  document.getElementById("modalAgregar").classList.remove("hidden");
+});
+document.getElementById("btnCloseModal").addEventListener("click", () => {
+  document.getElementById("modalAgregar").classList.add("hidden");
+});
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      const active = b.dataset.tab === target;
+      b.className = active
+        ? "tab-btn px-3 py-2 text-xs font-bold rounded-t border border-b-0 border-slate-300 bg-white text-indigo-700"
+        : "tab-btn px-3 py-2 text-xs font-bold rounded-t border border-b-0 border-transparent text-slate-600 hover:text-slate-900";
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("hidden", p.id !== `form_${target}`);
+    });
+  });
+});
+
+for (const table of ["tabla_pedidos", "tabla_picking", "tabla_ruta"]) {
+  document.getElementById(`form_${table}`).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const obj = Object.fromEntries(fd.entries());
+    for (const numField of ["planilla", "codigo", "factura_sap", "cantidad", "peso", "cubicaje", "valor_neto", "emb"]) {
+      if (numField in obj) obj[numField] = Number(obj[numField]);
+    }
+    try {
+      const n = await sendRowsToTable(table, [obj]);
+      showModalFeedback(`Se guardó ${n} registro en ${table}.`);
+      e.target.reset();
+      await initDashboard();
+    } catch (err) {
+      showModalFeedback(err.message, true);
+    }
+  });
+}
+
+document.querySelectorAll(".csv-upload").forEach((input) => {
+  input.addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const table = input.dataset.csvTable;
+    try {
+      const text = await file.text();
+      const rows = mapCsvToRows(table, text);
+      const n = await sendRowsToTable(table, rows);
+      showModalFeedback(`Se cargaron ${n} registros desde CSV en ${table}.`);
+      input.value = "";
+      await initDashboard();
+    } catch (err) {
+      showModalFeedback(err.message, true);
+    }
+  });
+});
+
+// --- EVENTOS DE FILTROS ---
 document.querySelectorAll("[data-clear]").forEach((btn) => {
   btn.addEventListener("click", () => {
     state[btn.dataset.clear] = [];
