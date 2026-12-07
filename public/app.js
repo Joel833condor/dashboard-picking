@@ -1,6 +1,44 @@
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 100;
 let currentOffset = 0;
 let lastDetailRows = [];
+let filterOptions = {
+  meses: [],
+  dias: [],
+  ets: [],
+  planillas: [],
+  fechas_pk: [],
+  pickings: [],
+  placas: [],
+};
+
+const state = {
+  mes: "",
+  status: "",
+  repro: "",
+  tipo_des: "",
+  dia_de_carga: "",
+  et: "",
+  planilla: "",
+  picking_fecha_pk: "",
+  picking_pk: "",
+  ruta_placa: "",
+  q: "",
+};
+
+const MONTH_NAMES = {
+  "01": "ENERO",
+  "02": "FEBRERO",
+  "03": "MARZO",
+  "04": "ABRIL",
+  "05": "MAYO",
+  "06": "JUNIO",
+  "07": "JULIO",
+  "08": "AGOSTO",
+  "09": "SEPTIEMBRE",
+  "10": "OCTUBRE",
+  "11": "NOVIEMBRE",
+  "12": "DICIEMBRE",
+};
 
 const fmtInt = (n) => Number(n || 0).toLocaleString("es-PE");
 const fmtDec = (n, d = 2) =>
@@ -9,30 +47,16 @@ const fmtDec = (n, d = 2) =>
     maximumFractionDigits: d,
   });
 
-function statusBadge(status) {
-  const colors = {
-    PREPARADO: "bg-emerald-100 text-emerald-800",
-    REPROGRAMACION: "bg-amber-100 text-amber-800",
-    PENDIENTE: "bg-rose-100 text-rose-800",
-  };
-  const cls = colors[status] || "bg-slate-100 text-slate-700";
-  return `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${cls}">${status || ""}</span>`;
+function fmtDatePe(iso) {
+  if (!iso || !iso.includes("-")) return iso || "";
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
 }
 
-function getFilterQuery() {
-  const params = new URLSearchParams();
-  const map = {
-    status: document.getElementById("fStatus").value,
-    tipo_des: document.getElementById("fTipo").value,
-    et: document.getElementById("fEt").value,
-    dia_de_carga: document.getElementById("fFecha").value,
-    planilla: document.getElementById("fPlanilla").value.trim(),
-    q: document.getElementById("fSearch").value.trim(),
-  };
-  for (const [k, v] of Object.entries(map)) {
-    if (v) params.set(k, v);
-  }
-  return params;
+function fmtMesLabel(ym) {
+  if (!ym || !ym.includes("-")) return ym;
+  const [y, m] = ym.split("-");
+  return `${MONTH_NAMES[m] || m} ${y}`;
 }
 
 function showError(msg) {
@@ -46,156 +70,168 @@ function showError(msg) {
   el.classList.remove("hidden");
 }
 
-function populateEtOptions(rows) {
-  const select = document.getElementById("fEt");
-  if (select.options.length > 1) return;
-  const ets = [...new Set(rows.map((r) => r.et).filter(Boolean))].sort();
-  for (const et of ets) {
-    const opt = document.createElement("option");
-    opt.value = et;
-    opt.textContent = et;
-    select.appendChild(opt);
-  }
+function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, activeColor = "bg-sky-500 text-white border-sky-600") {
+  const container = document.getElementById(containerId);
+  container.innerHTML = items
+    .map((val) => {
+      const active = state[stateKey] === val;
+      const cls = active
+        ? activeColor
+        : "bg-sky-50 hover:bg-sky-100 text-slate-700 border-sky-200";
+      return `<button data-key="${stateKey}" data-val="${val}" class="px-2 py-1 rounded border text-[11px] font-medium text-left truncate transition ${cls}">${labelFn(val)}</button>`;
+    })
+    .join("");
+
+  container.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.key;
+      const v = btn.dataset.val;
+      state[k] = state[k] === v ? "" : v;
+      if (k === "mes") {
+        state.dia_de_carga = "";
+      }
+      currentOffset = 0;
+      renderAllSlicers();
+      loadDetalle();
+    });
+  });
+}
+
+function renderAllSlicers() {
+  renderSlicerButtons("slicerMes", filterOptions.meses, "mes", fmtMesLabel);
+  renderSlicerButtons("slicerStatus", ["PREPARADO", "REPROGRAMACION", "PENDIENTE"], "status");
+  renderSlicerButtons("slicerRepro", ["NO", "SI"], "repro");
+  renderSlicerButtons("slicerTipo", ["LOCAL", "PROVINCIA"], "tipo_des", (x) => x, "bg-pink-500 text-white border-pink-600");
+
+  const diasVisibles = state.mes
+    ? filterOptions.dias.filter((d) => d.startsWith(state.mes))
+    : filterOptions.dias.slice(-14);
+  renderSlicerButtons("slicerDia", diasVisibles, "dia_de_carga", fmtDatePe);
+
+  renderSlicerButtons("slicerEt", filterOptions.ets, "et");
+  renderSlicerButtons("slicerPlanilla", filterOptions.planillas, "planilla");
+  renderSlicerButtons("slicerFechaPk", filterOptions.fechas_pk, "picking_fecha_pk", fmtDatePe);
+  renderSlicerButtons("slicerPicking", filterOptions.pickings, "picking_pk");
+  renderSlicerButtons("slicerPlaca", filterOptions.placas, "ruta_placa");
 }
 
 function renderStatusTipo(rows) {
   const tbody = document.getElementById("tblStatusTipo");
-  let sumPedidos = 0;
   let sumCajas = 0;
   let sumPeso = 0;
   let sumVol = 0;
 
   const html = rows
     .map((r) => {
-      sumPedidos += Number(r.total_pedidos || 0);
       sumCajas += Number(r.total_cajas || 0);
       sumPeso += Number(r.total_peso || 0);
       sumVol += Number(r.total_volumen || 0);
       return `
         <tr class="hover:bg-slate-50">
-          <td class="px-3 py-2">${statusBadge(r.status)}</td>
-          <td class="px-3 py-2 font-medium">${r.tipo_des || ""}</td>
-          <td class="px-3 py-2 text-right">${fmtInt(r.total_pedidos)}</td>
-          <td class="px-3 py-2 text-right font-semibold">${fmtInt(r.total_cajas)}</td>
-          <td class="px-3 py-2 text-right">${fmtDec(r.total_peso, 2)}</td>
-          <td class="px-3 py-2 text-right">${fmtDec(r.total_volumen, 4)}</td>
+          <td class="px-2 py-1 font-semibold">${r.status || ""}</td>
+          <td class="px-2 py-1">${r.tipo_des || ""}</td>
+          <td class="px-2 py-1 text-right font-semibold">${fmtInt(r.total_cajas)}</td>
+          <td class="px-2 py-1 text-right">${fmtDec(r.total_peso, 3)}</td>
+          <td class="px-2 py-1 text-right">${fmtDec(r.total_volumen, 5)}</td>
         </tr>`;
     })
     .join("");
 
   const totalRow = `
-    <tr class="bg-slate-100 font-bold text-slate-900">
-      <td class="px-3 py-2" colspan="2">Total general</td>
-      <td class="px-3 py-2 text-right">${fmtInt(sumPedidos)}</td>
-      <td class="px-3 py-2 text-right">${fmtInt(sumCajas)}</td>
-      <td class="px-3 py-2 text-right">${fmtDec(sumPeso, 2)}</td>
-      <td class="px-3 py-2 text-right">${fmtDec(sumVol, 4)}</td>
+    <tr class="bg-black text-white font-bold">
+      <td class="px-2 py-1" colspan="2">Total general</td>
+      <td class="px-2 py-1 text-right">${fmtInt(sumCajas)}</td>
+      <td class="px-2 py-1 text-right">${fmtDec(sumPeso, 3)}</td>
+      <td class="px-2 py-1 text-right">${fmtDec(sumVol, 5)}</td>
     </tr>`;
 
   tbody.innerHTML = html + totalRow;
 }
 
-function renderKpisFromRows(rows) {
-  let pedidos = 0, cajas = 0, peso = 0, vol = 0;
-  for (const r of rows) {
-    pedidos += Number(r.total_pedidos || 0);
-    cajas += Number(r.total_cajas || 0);
-    peso += Number(r.total_peso || 0);
-    vol += Number(r.total_volumen || 0);
-  }
-  document.getElementById("kpiPedidos").textContent = fmtInt(pedidos);
-  document.getElementById("kpiCajas").textContent = fmtInt(cajas);
-  document.getElementById("kpiPeso").textContent = fmtDec(peso, 2);
-  document.getElementById("kpiVolumen").textContent = fmtDec(vol, 4);
-}
-
-function renderEtFecha(rows) {
-  document.getElementById("tblEtFecha").innerHTML = rows
-    .map(
-      (r) => `
-      <tr class="hover:bg-slate-50">
-        <td class="px-3 py-2">${statusBadge(r.status)}</td>
-        <td class="px-3 py-2">${r.tipo_des || ""}</td>
-        <td class="px-3 py-2 font-medium">${r.et || ""}</td>
-        <td class="px-3 py-2">${r.dia_de_carga || ""}</td>
-        <td class="px-3 py-2 text-right font-semibold">${fmtInt(r.total_cajas)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.total_peso, 2)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.total_volumen, 4)}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-function renderPlanilla(rows) {
-  document.getElementById("tblPlanilla").innerHTML = rows
-    .map(
-      (r) => `
-      <tr class="hover:bg-slate-50">
-        <td class="px-3 py-2">${statusBadge(r.status)}</td>
-        <td class="px-3 py-2">${r.tipo_des || ""}</td>
-        <td class="px-3 py-2">${r.et || ""}</td>
-        <td class="px-3 py-2">${r.dia_de_carga || ""}</td>
-        <td class="px-3 py-2 font-mono font-medium">${r.planilla || ""}</td>
-        <td class="px-3 py-2 text-right">${fmtInt(r.total_pedidos)}</td>
-        <td class="px-3 py-2 text-right font-semibold">${fmtInt(r.total_cajas)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.total_peso, 2)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.total_volumen, 4)}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-function renderDetalle(rows, total) {
+function renderDetalle(rows, total, totals) {
   lastDetailRows = rows;
+  const titleEl = document.getElementById("detailTitle");
+  titleEl.textContent = state.dia_de_carga
+    ? `DETALLE DE PEDIDOS PROGRAMADOS - ${fmtDatePe(state.dia_de_carga).slice(0, 5)}`
+    : "DETALLE DE PEDIDOS PROGRAMADOS";
+
   document.getElementById("tblDetalle").innerHTML = rows
-    .map(
-      (r) => `
-      <tr class="hover:bg-slate-50">
-        <td class="px-3 py-2">${statusBadge(r.status)}</td>
-        <td class="px-3 py-2">${r.tipo_des || ""}</td>
-        <td class="px-3 py-2">${r.et || ""}</td>
-        <td class="px-3 py-2">${r.dia_de_carga || ""}</td>
-        <td class="px-3 py-2 font-mono">${r.planilla || ""}</td>
-        <td class="px-3 py-2 max-w-[220px] truncate" title="${r.cliente || ""}">${r.cliente || ""}</td>
-        <td class="px-3 py-2 font-mono">${r.factura_sap || ""}</td>
-        <td class="px-3 py-2 font-mono">${r.factura_preimpresa || ""}</td>
-        <td class="px-3 py-2">${r.ruta_placa || '<span class="text-slate-400">PENDIENTE</span>'}</td>
-        <td class="px-3 py-2 font-mono">${r.picking_pk || '<span class="text-slate-400">POR ASIGNAR</span>'}</td>
-        <td class="px-3 py-2 text-right font-semibold">${fmtInt(r.cantidad)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.peso, 2)}</td>
-        <td class="px-3 py-2 text-right">${fmtDec(r.cubicaje, 4)}</td>
-      </tr>`
-    )
+    .map((r) => {
+      const statusCls =
+        r.status === "PREPARADO"
+          ? "text-emerald-700 font-semibold"
+          : r.status === "REPROGRAMACION"
+          ? "text-amber-700 font-semibold"
+          : "text-rose-700 font-semibold";
+      return `
+        <tr class="hover:bg-sky-50">
+          <td class="px-2 py-1 border-r border-slate-200 ${statusCls}">${r.status || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200">${r.tipo_des || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200 whitespace-nowrap">${fmtDatePe(r.dia_de_carga)}</td>
+          <td class="px-2 py-1 border-r border-slate-200 font-mono font-semibold">${r.planilla || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200 max-w-[240px] truncate" title="${r.cliente || ""}">${r.cliente || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200 font-mono font-semibold">${r.factura_sap || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200 font-mono">${r.factura_preimpresa || ""}</td>
+          <td class="px-2 py-1 border-r border-slate-200 text-right font-semibold">${fmtInt(r.cantidad)}</td>
+          <td class="px-2 py-1 border-r border-slate-200 text-right">${fmtDec(r.peso, 3)}</td>
+          <td class="px-2 py-1 text-right">${fmtDec(r.cubicaje, 5)}</td>
+        </tr>`;
+    })
     .join("");
+
+  document.getElementById("tblDetalleFoot").innerHTML = `
+    <tr>
+      <td class="px-2 py-1.5" colspan="7">Total general (${fmtInt(total)} pedidos)</td>
+      <td class="px-2 py-1.5 text-right">${fmtInt(totals?.cajas || 0)}</td>
+      <td class="px-2 py-1.5 text-right">${fmtDec(totals?.peso || 0, 3)}</td>
+      <td class="px-2 py-1.5 text-right">${fmtDec(totals?.volumen || 0, 5)}</td>
+    </tr>`;
 
   const start = total === 0 ? 0 : currentOffset + 1;
   const end = Math.min(currentOffset + rows.length, total);
-  document.getElementById("detailCount").textContent = `${start}-${end} de ${fmtInt(total)}`;
+  document.getElementById("detailCount").textContent = `${fmtInt(total)} registros`;
+  document.getElementById("pageInfo").textContent = `Mostrando ${start} - ${end} de ${fmtInt(total)}`;
   document.getElementById("btnPrev").disabled = currentOffset === 0;
   document.getElementById("btnNext").disabled = currentOffset + PAGE_SIZE >= total;
 }
 
-async function loadDashboard() {
+function buildQuery() {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(state)) {
+    if (v) params.set(k, v);
+  }
+  return params;
+}
+
+async function loadDetalle() {
   showError("");
-  const params = getFilterQuery();
   try {
-    const [resResumen, resDetalle] = await Promise.all([
-      fetch(`/api/resumen?${params.toString()}`),
-      fetch(`/api/detalle?${params.toString()}&limit=${PAGE_SIZE}&offset=${currentOffset}`),
+    const params = buildQuery();
+    const res = await fetch(`/api/detalle?${params.toString()}&limit=${PAGE_SIZE}&offset=${currentOffset}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Error cargando detalle");
+    renderDetalle(data.rows, data.total, data.totals);
+  } catch (err) {
+    showError(`Error de conexión: ${err.message}`);
+  }
+}
+
+async function initDashboard() {
+  showError("");
+  try {
+    const [resFiltros, resResumen] = await Promise.all([
+      fetch("/api/filtros"),
+      fetch("/api/resumen"),
     ]);
-
+    const filtros = await resFiltros.json();
+    if (!resFiltros.ok) throw new Error(filtros.error || "Error cargando filtros");
     const resumen = await resResumen.json();
-    if (!resResumen.ok) throw new Error(resumen.error || "Error cargando resumen");
+    if (!resResumen.ok) throw new Error(resResumen.error || "Error cargando resumen");
 
-    const detalle = await resDetalle.json();
-    if (!resDetalle.ok) throw new Error(detalle.error || "Error cargando detalle");
-
-    populateEtOptions(resumen.et_fecha);
+    filterOptions = filtros;
+    renderAllSlicers();
     renderStatusTipo(resumen.status_tipo);
-    renderEtFecha(resumen.et_fecha);
-    renderPlanilla(resumen.planilla);
-    renderKpisFromRows(resumen.et_fecha);
-    renderDetalle(detalle.rows, detalle.total);
+    await loadDetalle();
   } catch (err) {
     showError(`Error de conexión: ${err.message}`);
   }
@@ -213,41 +249,44 @@ function exportCsv() {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "resumen_pedidos.csv";
+  link.download = "detalle_pedidos_programados.csv";
   link.click();
 }
 
-for (const id of ["fStatus", "fTipo", "fEt", "fFecha"]) {
-  document.getElementById(id).addEventListener("change", () => {
+document.querySelectorAll("[data-clear]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state[btn.dataset.clear] = "";
     currentOffset = 0;
-    loadDashboard();
+    renderAllSlicers();
+    loadDetalle();
   });
-}
-for (const id of ["fPlanilla", "fSearch"]) {
-  document.getElementById(id).addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      currentOffset = 0;
-      loadDashboard();
-    }
-  });
-}
-
-document.getElementById("btnRefresh").addEventListener("click", loadDashboard);
-document.getElementById("btnExport").addEventListener("click", exportCsv);
-document.getElementById("btnClear").addEventListener("click", () => {
-  for (const id of ["fStatus", "fTipo", "fEt", "fFecha", "fPlanilla", "fSearch"]) {
-    document.getElementById(id).value = "";
-  }
-  currentOffset = 0;
-  loadDashboard();
 });
+
+document.getElementById("fSearch").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    state.q = e.target.value.trim();
+    currentOffset = 0;
+    loadDetalle();
+  }
+});
+
+document.getElementById("btnClearAll").addEventListener("click", () => {
+  for (const k of Object.keys(state)) state[k] = "";
+  document.getElementById("fSearch").value = "";
+  currentOffset = 0;
+  renderAllSlicers();
+  loadDetalle();
+});
+
+document.getElementById("btnRefresh").addEventListener("click", initDashboard);
+document.getElementById("btnExport").addEventListener("click", exportCsv);
 document.getElementById("btnPrev").addEventListener("click", () => {
   currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
-  loadDashboard();
+  loadDetalle();
 });
 document.getElementById("btnNext").addEventListener("click", () => {
   currentOffset += PAGE_SIZE;
-  loadDashboard();
+  loadDetalle();
 });
 
-loadDashboard();
+initDashboard();
