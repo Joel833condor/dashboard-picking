@@ -12,16 +12,16 @@ let filterOptions = {
 };
 
 const state = {
-  mes: "",
-  status: "",
-  repro: "",
-  tipo_des: "",
-  dia_de_carga: "",
-  et: "",
-  planilla: "",
-  picking_fecha_pk: "",
-  picking_pk: "",
-  ruta_placa: "",
+  mes: [],
+  status: [],
+  repro: [],
+  tipo_des: [],
+  dia_de_carga: [],
+  et: [],
+  planilla: [],
+  picking_fecha_pk: [],
+  picking_pk: [],
+  ruta_placa: [],
   q: "",
 };
 
@@ -72,9 +72,10 @@ function showError(msg) {
 
 function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, activeColor = "bg-sky-500 text-white border-sky-600") {
   const container = document.getElementById(containerId);
+  const selected = state[stateKey];
   container.innerHTML = items
     .map((val) => {
-      const active = state[stateKey] === val;
+      const active = selected.includes(val);
       const cls = active
         ? activeColor
         : "bg-sky-50 hover:bg-sky-100 text-slate-700 border-sky-200";
@@ -86,13 +87,20 @@ function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, a
     btn.addEventListener("click", () => {
       const k = btn.dataset.key;
       const v = btn.dataset.val;
-      state[k] = state[k] === v ? "" : v;
-      if (k === "mes") {
-        state.dia_de_carga = "";
+      const idx = state[k].indexOf(v);
+      if (idx >= 0) {
+        state[k].splice(idx, 1);
+      } else {
+        state[k].push(v);
+      }
+      if (k === "mes" && state.mes.length > 0) {
+        state.dia_de_carga = state.dia_de_carga.filter((d) =>
+          state.mes.some((m) => d.startsWith(m))
+        );
       }
       currentOffset = 0;
       renderAllSlicers();
-      loadDetalle();
+      loadData();
     });
   });
 }
@@ -103,9 +111,10 @@ function renderAllSlicers() {
   renderSlicerButtons("slicerRepro", ["NO", "SI"], "repro");
   renderSlicerButtons("slicerTipo", ["LOCAL", "PROVINCIA"], "tipo_des", (x) => x, "bg-pink-500 text-white border-pink-600");
 
-  const diasVisibles = state.mes
-    ? filterOptions.dias.filter((d) => d.startsWith(state.mes))
-    : filterOptions.dias.slice(-14);
+  const diasVisibles =
+    state.mes.length > 0
+      ? filterOptions.dias.filter((d) => state.mes.some((m) => d.startsWith(m)))
+      : filterOptions.dias.slice(-14);
   renderSlicerButtons("slicerDia", diasVisibles, "dia_de_carga", fmtDatePe);
 
   renderSlicerButtons("slicerEt", filterOptions.ets, "et");
@@ -151,9 +160,13 @@ function renderStatusTipo(rows) {
 function renderDetalle(rows, total, totals) {
   lastDetailRows = rows;
   const titleEl = document.getElementById("detailTitle");
-  titleEl.textContent = state.dia_de_carga
-    ? `DETALLE DE PEDIDOS PROGRAMADOS - ${fmtDatePe(state.dia_de_carga).slice(0, 5)}`
-    : "DETALLE DE PEDIDOS PROGRAMADOS";
+  if (state.dia_de_carga.length === 1) {
+    titleEl.textContent = `DETALLE DE PEDIDOS PROGRAMADOS - ${fmtDatePe(state.dia_de_carga[0]).slice(0, 5)}`;
+  } else if (state.dia_de_carga.length > 1) {
+    titleEl.textContent = `DETALLE DE PEDIDOS PROGRAMADOS (${state.dia_de_carga.length} DÍAS)`;
+  } else {
+    titleEl.textContent = "DETALLE DE PEDIDOS PROGRAMADOS";
+  }
 
   document.getElementById("tblDetalle").innerHTML = rows
     .map((r) => {
@@ -198,19 +211,31 @@ function renderDetalle(rows, total, totals) {
 function buildQuery() {
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(state)) {
-    if (v) params.set(k, v);
+    if (Array.isArray(v)) {
+      if (v.length > 0) params.set(k, v.join(","));
+    } else if (v) {
+      params.set(k, v);
+    }
   }
   return params;
 }
 
-async function loadDetalle() {
+async function loadData() {
   showError("");
   try {
     const params = buildQuery();
-    const res = await fetch(`/api/detalle?${params.toString()}&limit=${PAGE_SIZE}&offset=${currentOffset}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Error cargando detalle");
-    renderDetalle(data.rows, data.total, data.totals);
+    const qs = params.toString();
+    const [resResumen, resDetalle] = await Promise.all([
+      fetch(`/api/resumen?${qs}`),
+      fetch(`/api/detalle?${qs}&limit=${PAGE_SIZE}&offset=${currentOffset}`),
+    ]);
+    const resumen = await resResumen.json();
+    if (!resResumen.ok) throw new Error(resResumen.error || "Error cargando resumen");
+    const detalle = await resDetalle.json();
+    if (!resDetalle.ok) throw new Error(detalle.error || "Error cargando detalle");
+
+    renderStatusTipo(resumen.status_tipo);
+    renderDetalle(detalle.rows, detalle.total, detalle.totals);
   } catch (err) {
     showError(`Error de conexión: ${err.message}`);
   }
@@ -219,19 +244,13 @@ async function loadDetalle() {
 async function initDashboard() {
   showError("");
   try {
-    const [resFiltros, resResumen] = await Promise.all([
-      fetch("/api/filtros"),
-      fetch("/api/resumen"),
-    ]);
+    const resFiltros = await fetch("/api/filtros");
     const filtros = await resFiltros.json();
     if (!resFiltros.ok) throw new Error(filtros.error || "Error cargando filtros");
-    const resumen = await resResumen.json();
-    if (!resResumen.ok) throw new Error(resResumen.error || "Error cargando resumen");
 
     filterOptions = filtros;
     renderAllSlicers();
-    renderStatusTipo(resumen.status_tipo);
-    await loadDetalle();
+    await loadData();
   } catch (err) {
     showError(`Error de conexión: ${err.message}`);
   }
@@ -255,10 +274,10 @@ function exportCsv() {
 
 document.querySelectorAll("[data-clear]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    state[btn.dataset.clear] = "";
+    state[btn.dataset.clear] = [];
     currentOffset = 0;
     renderAllSlicers();
-    loadDetalle();
+    loadData();
   });
 });
 
@@ -266,27 +285,29 @@ document.getElementById("fSearch").addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     state.q = e.target.value.trim();
     currentOffset = 0;
-    loadDetalle();
+    loadData();
   }
 });
 
 document.getElementById("btnClearAll").addEventListener("click", () => {
-  for (const k of Object.keys(state)) state[k] = "";
+  for (const k of Object.keys(state)) {
+    state[k] = Array.isArray(state[k]) ? [] : "";
+  }
   document.getElementById("fSearch").value = "";
   currentOffset = 0;
   renderAllSlicers();
-  loadDetalle();
+  loadData();
 });
 
 document.getElementById("btnRefresh").addEventListener("click", initDashboard);
 document.getElementById("btnExport").addEventListener("click", exportCsv);
 document.getElementById("btnPrev").addEventListener("click", () => {
   currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
-  loadDetalle();
+  loadData();
 });
 document.getElementById("btnNext").addEventListener("click", () => {
   currentOffset += PAGE_SIZE;
-  loadDetalle();
+  loadData();
 });
 
 initDashboard();

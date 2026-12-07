@@ -1,6 +1,7 @@
 """Servidor web local para el Dashboard de Picking y Despacho."""
 
 import calendar
+from collections import defaultdict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -68,38 +69,99 @@ def supabase_get(resource: str, params: list[tuple[str, str]] | None = None, cou
         return data, total
 
 
+def split_vals(qs: dict[str, list[str]], key: str) -> list[str]:
+    """Extrae múltiples valores (repetidos o separados por coma) de un parámetro."""
+    out: list[str] = []
+    for raw in qs.get(key) or []:
+        for part in raw.split(","):
+            val = part.strip()
+            if val and val not in out:
+                out.append(val)
+    return out
+
+
+def quote_in(vals: list[str], numeric: bool = False) -> str:
+    if numeric:
+        return f"in.({','.join(vals)})"
+    escaped = [f'"{v.replace(chr(34), "")}"' for v in vals]
+    return f"in.({','.join(escaped)})"
+
+
 def build_detail_filters(qs: dict[str, list[str]]) -> list[tuple[str, str]]:
-    """Convierte parámetros HTTP en filtros PostgREST para v_pedidos_completo."""
+    """Convierte parámetros HTTP (simples o múltiples) en filtros PostgREST."""
     params: list[tuple[str, str]] = []
-    for field in ("status", "tipo_des", "repro", "et", "dia_de_carga", "planilla", "picking_fecha_pk"):
-        val = (qs.get(field) or [""])[0].strip()
-        if val:
-            params.append((field, f"eq.{val}"))
+    and_clauses: list[str] = []
 
-    mes = (qs.get("mes") or [""])[0].strip()
-    if mes and len(mes) == 7 and "-" in mes:
-        y, m = mes.split("-")
-        last_day = calendar.monthrange(int(y), int(m))[1]
-        params.append(("dia_de_carga", f"gte.{y}-{m}-01"))
-        params.append(("dia_de_carga", f"lte.{y}-{m}-{last_day:02d}"))
+    for field, is_num in (
+        ("status", False),
+        ("tipo_des", False),
+        ("repro", False),
+        ("et", False),
+        ("dia_de_carga", False),
+        ("planilla", True),
+        ("picking_fecha_pk", False),
+    ):
+        vals = split_vals(qs, field)
+        if len(vals) == 1:
+            params.append((field, f"eq.{vals[0]}"))
+        elif len(vals) > 1:
+            params.append((field, quote_in(vals, numeric=is_num)))
 
-    placa = (qs.get("ruta_placa") or [""])[0].strip()
-    if placa == "PENDIENTE":
-        params.append(("ruta_placa", "is.null"))
-    elif placa:
-        params.append(("ruta_placa", f"eq.{placa}"))
+    meses = [m for m in split_vals(qs, "mes") if len(m) == 7 and "-" in m]
+    if meses:
+        mes_parts = []
+        for ym in meses:
+            y, m = ym.split("-")
+            last_day = calendar.monthrange(int(y), int(m))[1]
+            mes_parts.append(f"and(dia_de_carga.gte.{y}-{m}-01,dia_de_carga.lte.{y}-{m}-{last_day:02d})")
+        if len(mes_parts) == 1:
+            and_clauses.append(mes_parts[0])
+        else:
+            and_clauses.append(f"or({','.join(mes_parts)})")
 
-    picking = (qs.get("picking_pk") or [""])[0].strip()
-    if picking == "POR ASIGNAR":
-        params.append(("picking_pk", "is.null"))
-    elif picking:
-        params.append(("picking_pk", f"eq.{picking}"))
+    placas = split_vals(qs, "ruta_placa")
+    if placas:
+        has_null = "PENDIENTE" in placas
+        real_placas = [p for p in placas if p != "PENDIENTE"]
+        if has_null and not real_placas:
+            params.append(("ruta_placa", "is.null"))
+        elif real_placas and not has_null:
+            params.append(("ruta_placa", f"eq.{real_placas[0]}" if len(real_placas) == 1 else quote_in(real_placas)))
+        else:
+            and_clauses.append(f"or(ruta_placa.is.null,ruta_placa.{quote_in(real_placas)})")
+
+    pickings = split_vals(qs, "picking_pk")
+    if pickings:
+        has_null = "POR ASIGNAR" in pickings
+        real_pks = [p for p in pickings if p != "POR ASIGNAR"]
+        if has_null and not real_pks:
+            params.append(("picking_pk", "is.null"))
+        elif real_pks and not has_null:
+            params.append(("picking_pk", f"eq.{real_pks[0]}" if len(real_pks) == 1 else quote_in(real_pks)))
+        else:
+            and_clauses.append(f"or(picking_pk.is.null,picking_pk.{quote_in(real_pks)})")
 
     search = (qs.get("q") or [""])[0].strip()
     if search:
-        params.append(("or", f"(cliente.ilike.*{search}*,factura_preimpresa.ilike.*{search}*)"))
+        and_clauses.append(f"or(cliente.ilike.*{search}*,factura_preimpresa.ilike.*{search}*)")
+
+    if and_clauses:
+        params.append(("and", f"({','.join(and_clauses)})"))
 
     return params
+
+
+def fetch_all_filtered(filters: list[tuple[str, str]], select_cols: str) -> list[dict]:
+    rows: list[dict] = []
+    for offset in range(0, 10000, 1000):
+        batch, _ = supabase_get(
+            "v_pedidos_completo",
+            [*filters, ("select", select_cols), ("limit", "1000"), ("offset", str(offset))],
+        )
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+    return rows
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
@@ -120,20 +182,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/filtros":
             try:
-                rows: list[dict] = []
-                for offset in range(0, 10000, 1000):
-                    batch, _ = supabase_get(
-                        "v_pedidos_completo",
-                        [
-                            ("select", "dia_de_carga,et,planilla,picking_fecha_pk,picking_pk,ruta_placa"),
-                            ("limit", "1000"),
-                            ("offset", str(offset)),
-                        ],
-                    )
-                    rows.extend(batch)
-                    if len(batch) < 1000:
-                        break
-
+                rows = fetch_all_filtered([], "dia_de_carga,et,planilla,picking_fecha_pk,picking_pk,ruta_placa")
                 meses = sorted({r["dia_de_carga"][:7] for r in rows if r.get("dia_de_carga")}, reverse=True)
                 dias = sorted({r["dia_de_carga"] for r in rows if r.get("dia_de_carga")})
                 ets = sorted({r["et"] for r in rows if r.get("et")})
@@ -163,7 +212,33 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/resumen":
             try:
-                status_tipo, _ = supabase_get("v_resumen_status_tipo")
+                filters = build_detail_filters(qs)
+                if not filters:
+                    status_tipo, _ = supabase_get("v_resumen_status_tipo")
+                else:
+                    rows = fetch_all_filtered(filters, "status,tipo_des,cantidad,peso,cubicaje")
+                    grouped: dict[tuple[str, str], dict] = defaultdict(
+                        lambda: {"total_pedidos": 0, "total_cajas": 0, "total_peso": 0.0, "total_volumen": 0.0}
+                    )
+                    for r in rows:
+                        key = (r.get("status") or "", r.get("tipo_des") or "")
+                        g = grouped[key]
+                        g["total_pedidos"] += 1
+                        g["total_cajas"] += int(r.get("cantidad") or 0)
+                        g["total_peso"] += float(r.get("peso") or 0)
+                        g["total_volumen"] += float(r.get("cubicaje") or 0)
+
+                    status_tipo = [
+                        {
+                            "status": k[0],
+                            "tipo_des": k[1],
+                            "total_pedidos": v["total_pedidos"],
+                            "total_cajas": v["total_cajas"],
+                            "total_peso": round(v["total_peso"], 3),
+                            "total_volumen": round(v["total_volumen"], 5),
+                        }
+                        for k, v in sorted(grouped.items())
+                    ]
                 self.send_json({"status_tipo": status_tipo})
             except (RuntimeError, urllib.error.HTTPError, urllib.error.URLError) as exc:
                 self.send_json({"error": str(exc)}, status=500)
@@ -184,26 +259,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 ]
                 rows, total = supabase_get("v_pedidos_completo", page_params, count_exact=True)
 
-                # Calcular totales reales del conjunto filtrado
-                sum_cajas = 0
-                sum_peso = 0.0
-                sum_volumen = 0.0
-                for agg_offset in range(0, 10000, 1000):
-                    agg_batch, _ = supabase_get(
-                        "v_pedidos_completo",
-                        [
-                            *filters,
-                            ("select", "cantidad,peso,cubicaje"),
-                            ("limit", "1000"),
-                            ("offset", str(agg_offset)),
-                        ],
-                    )
-                    for item in agg_batch:
-                        sum_cajas += int(item.get("cantidad") or 0)
-                        sum_peso += float(item.get("peso") or 0)
-                        sum_volumen += float(item.get("cubicaje") or 0)
-                    if len(agg_batch) < 1000:
-                        break
+                agg_rows = fetch_all_filtered(filters, "cantidad,peso,cubicaje")
+                sum_cajas = sum(int(i.get("cantidad") or 0) for i in agg_rows)
+                sum_peso = sum(float(i.get("peso") or 0) for i in agg_rows)
+                sum_volumen = sum(float(i.get("cubicaje") or 0) for i in agg_rows)
 
                 self.send_json(
                     {
