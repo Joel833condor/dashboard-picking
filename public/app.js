@@ -3,6 +3,9 @@ let currentOffset = 0;
 let lastDetailRows = [];
 let filterOptions = {
   meses: [],
+  statuses: [],
+  repros: [],
+  tipos: [],
   dias: [],
   ets: [],
   planillas: [],
@@ -115,15 +118,10 @@ function renderSlicerButtons(containerId, items, stateKey, labelFn = (x) => x, a
 
 function renderAllSlicers() {
   renderSlicerButtons("slicerMes", filterOptions.meses, "mes", fmtMesLabel);
-  renderSlicerButtons("slicerStatus", ["PREPARADO", "REPROGRAMACION", "PENDIENTE"], "status", (x) => x, "bg-sky-500 text-white border-sky-600", true);
-  renderSlicerButtons("slicerRepro", ["NO", "SI"], "repro");
-  renderSlicerButtons("slicerTipo", ["LOCAL", "PROVINCIA"], "tipo_des", (x) => x, "bg-pink-500 text-white border-pink-600");
-
-  const diasVisibles =
-    state.mes.length > 0
-      ? filterOptions.dias.filter((d) => state.mes.some((m) => d.startsWith(m)))
-      : filterOptions.dias.slice(-14);
-  renderSlicerButtons("slicerDia", diasVisibles, "dia_de_carga", fmtDatePe);
+  renderSlicerButtons("slicerStatus", filterOptions.statuses, "status", (x) => x, "bg-sky-500 text-white border-sky-600", true);
+  renderSlicerButtons("slicerRepro", filterOptions.repros, "repro");
+  renderSlicerButtons("slicerTipo", filterOptions.tipos, "tipo_des", (x) => x, "bg-pink-500 text-white border-pink-600");
+  renderSlicerButtons("slicerDia", filterOptions.dias, "dia_de_carga", fmtDatePe);
 
   renderSlicerButtons("slicerEt", filterOptions.ets, "et");
   renderSlicerButtons("slicerPlanilla", filterOptions.planillas, "planilla", (x) => x, "bg-sky-500 text-white border-sky-600", true);
@@ -233,15 +231,20 @@ async function loadData() {
   try {
     const params = buildQuery();
     const qs = params.toString();
-    const [resResumen, resDetalle] = await Promise.all([
+    const [resFiltros, resResumen, resDetalle] = await Promise.all([
+      fetch(`/api/filtros?${qs}`),
       fetch(`/api/resumen?${qs}`),
       fetch(`/api/detalle?${qs}&limit=${PAGE_SIZE}&offset=${currentOffset}`),
     ]);
+    const filtros = await resFiltros.json();
+    if (!resFiltros.ok) throw new Error(filtros.error || "Error cargando filtros");
     const resumen = await resResumen.json();
     if (!resResumen.ok) throw new Error(resResumen.error || "Error cargando resumen");
     const detalle = await resDetalle.json();
     if (!resDetalle.ok) throw new Error(detalle.error || "Error cargando detalle");
 
+    filterOptions = filtros;
+    renderAllSlicers();
     renderStatusTipo(resumen.status_tipo);
     renderDetalle(detalle.rows, detalle.total, detalle.totals);
   } catch (err) {
@@ -250,18 +253,8 @@ async function loadData() {
 }
 
 async function initDashboard() {
-  showError("");
-  try {
-    const resFiltros = await fetch("/api/filtros");
-    const filtros = await resFiltros.json();
-    if (!resFiltros.ok) throw new Error(filtros.error || "Error cargando filtros");
-
-    filterOptions = filtros;
-    renderAllSlicers();
-    await loadData();
-  } catch (err) {
-    showError(`Error de conexión: ${err.message}`);
-  }
+  currentOffset = 0;
+  await loadData();
 }
 
 function exportCsv() {

@@ -180,6 +180,42 @@ def fetch_all_filtered(filters: list[tuple[str, str]], select_cols: str) -> list
     return rows
 
 
+def row_matches_filters(row: dict, active: dict[str, list[str]], search: str, exclude_key: str) -> bool:
+    """Evalúa en memoria si una fila cumple todos los filtros activos excepto exclude_key."""
+    if exclude_key != "mes" and active["mes"]:
+        dia = row.get("dia_de_carga") or ""
+        if dia[:7] not in active["mes"]:
+            return False
+
+    for field in ("status", "tipo_des", "repro", "et", "dia_de_carga", "picking_fecha_pk"):
+        if exclude_key != field and active[field]:
+            if (row.get(field) or "") not in active[field]:
+                return False
+
+    if exclude_key != "planilla" and active["planilla"]:
+        if str(row.get("planilla") or "") not in active["planilla"]:
+            return False
+
+    if exclude_key != "picking_pk" and active["picking_pk"]:
+        pk_val = row.get("picking_pk") or "POR ASIGNAR"
+        if pk_val not in active["picking_pk"]:
+            return False
+
+    if exclude_key != "ruta_placa" and active["ruta_placa"]:
+        placa_val = row.get("ruta_placa") or "PENDIENTE"
+        if placa_val not in active["ruta_placa"]:
+            return False
+
+    if search:
+        s = search.lower()
+        cli = (row.get("cliente") or "").lower()
+        fac = (row.get("factura_preimpresa") or "").lower()
+        if s not in cli and s not in fac:
+            return False
+
+    return True
+
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(PUBLIC_DIR), **kwargs)
@@ -198,22 +234,53 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/filtros":
             try:
-                rows = fetch_all_filtered([], "dia_de_carga,et,planilla,picking_fecha_pk,picking_pk,ruta_placa")
-                meses = sorted({r["dia_de_carga"][:7] for r in rows if r.get("dia_de_carga")}, reverse=True)
-                dias = sorted({r["dia_de_carga"] for r in rows if r.get("dia_de_carga")})
-                ets = sorted({r["et"] for r in rows if r.get("et")})
-                planillas = sorted({str(r["planilla"]) for r in rows if r.get("planilla")})
-                fechas_pk = sorted({r["picking_fecha_pk"] for r in rows if r.get("picking_fecha_pk")}, reverse=True)
-                pickings = sorted({r["picking_pk"] for r in rows if r.get("picking_pk")})
-                if any(not r.get("picking_pk") for r in rows):
+                rows = fetch_all_filtered(
+                    [],
+                    "status,repro,tipo_des,dia_de_carga,et,planilla,picking_fecha_pk,picking_pk,ruta_placa,cliente,factura_preimpresa",
+                )
+                filter_keys = (
+                    "mes",
+                    "status",
+                    "repro",
+                    "tipo_des",
+                    "dia_de_carga",
+                    "et",
+                    "planilla",
+                    "picking_fecha_pk",
+                    "picking_pk",
+                    "ruta_placa",
+                )
+                active = {k: split_vals(qs, k) for k in filter_keys}
+                search = (qs.get("q") or [""])[0].strip()
+
+                def subset(exclude_key: str) -> list[dict]:
+                    return [r for r in rows if row_matches_filters(r, active, search, exclude_key)]
+
+                meses = sorted({r["dia_de_carga"][:7] for r in subset("mes") if r.get("dia_de_carga")}, reverse=True)
+                statuses = sorted({r["status"] for r in subset("status") if r.get("status")})
+                repros = sorted({r["repro"] for r in subset("repro") if r.get("repro")})
+                tipos = sorted({r["tipo_des"] for r in subset("tipo_des") if r.get("tipo_des")})
+                dias = sorted({r["dia_de_carga"] for r in subset("dia_de_carga") if r.get("dia_de_carga")})
+                ets = sorted({r["et"] for r in subset("et") if r.get("et")})
+                planillas = sorted({str(r["planilla"]) for r in subset("planilla") if r.get("planilla")})
+                fechas_pk = sorted({r["picking_fecha_pk"] for r in subset("picking_fecha_pk") if r.get("picking_fecha_pk")}, reverse=True)
+
+                pk_sub = subset("picking_pk")
+                pickings = sorted({r["picking_pk"] for r in pk_sub if r.get("picking_pk")})
+                if any(not r.get("picking_pk") for r in pk_sub):
                     pickings.insert(0, "POR ASIGNAR")
-                placas = sorted({r["ruta_placa"] for r in rows if r.get("ruta_placa")})
-                if any(not r.get("ruta_placa") for r in rows):
+
+                placa_sub = subset("ruta_placa")
+                placas = sorted({r["ruta_placa"] for r in placa_sub if r.get("ruta_placa")})
+                if any(not r.get("ruta_placa") for r in placa_sub):
                     placas.insert(0, "PENDIENTE")
 
                 self.send_json(
                     {
                         "meses": meses,
+                        "statuses": statuses,
+                        "repros": repros,
+                        "tipos": tipos,
                         "dias": dias,
                         "ets": ets,
                         "planillas": planillas,
