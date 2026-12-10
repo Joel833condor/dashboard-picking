@@ -451,7 +451,12 @@ document.getElementById("btnClearAll").addEventListener("click", () => {
 
 document.getElementById("btnToggleSlicers").addEventListener("click", (e) => {
   const grid = document.getElementById("topSlicersGrid");
+  const summary = document.getElementById("topSummaryCard");
+  const leftCol = document.getElementById("topLeftCol");
   const hidden = grid.classList.toggle("hidden");
+  summary.classList.toggle("hidden", hidden);
+  leftCol.classList.toggle("xl:col-span-8", !hidden);
+  leftCol.classList.toggle("xl:col-span-12", hidden);
   e.target.textContent = hidden ? "▼ Mostrar filtros" : "▲ Ocultar filtros";
 });
 
