@@ -15,7 +15,7 @@
     <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
       <!-- Slicers superiores -->
       <div class="xl:col-span-8 space-y-2">
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+        <div id="topSlicersGrid" class="grid grid-cols-2 md:grid-cols-4 gap-2">
           <!-- MES DES -->
           <div class="bg-white rounded-md border border-slate-300 shadow-sm p-2">
             <div class="flex items-center justify-between border-b border-slate-200 pb-1 mb-1.5">
@@ -66,6 +66,9 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <input id="fSearch" type="text" placeholder="Buscar cliente o Nro Factura..." class="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs w-64" />
+            <button id="btnToggleSlicers" type="button" class="px-3 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700">
+              ▲ Ocultar filtros
+            </button>
             <button id="btnClearAll" class="px-3 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700">
               LIMPIAR FILTROS
             </button>
@@ -176,23 +179,13 @@
           </div>
         </div>
 
-        <!-- PICKING y PLACA -->
-        <div class="grid grid-cols-2 gap-2">
-          <div class="bg-white rounded-md border border-slate-300 shadow-sm p-2">
-            <div class="flex items-center justify-between border-b border-slate-200 pb-1 mb-1.5">
-              <span class="font-bold text-[11px] text-slate-700 uppercase">PICKING</span>
-              <button data-clear="picking_pk" class="text-[10px] text-slate-400 hover:text-rose-600" title="Quitar filtro">✕</button>
-            </div>
-            <div id="slicerPicking" class="space-y-1 max-h-56 overflow-y-auto pr-0.5"></div>
+        <!-- PICKING -->
+        <div class="bg-white rounded-md border border-slate-300 shadow-sm p-2">
+          <div class="flex items-center justify-between border-b border-slate-200 pb-1 mb-1.5">
+            <span class="font-bold text-[11px] text-slate-700 uppercase">PICKING</span>
+            <button data-clear="picking_pk" class="text-[10px] text-slate-400 hover:text-rose-600" title="Quitar filtro">✕</button>
           </div>
-
-          <div class="bg-white rounded-md border border-slate-300 shadow-sm p-2">
-            <div class="flex items-center justify-between border-b border-slate-200 pb-1 mb-1.5">
-              <span class="font-bold text-[11px] text-slate-700 uppercase">PLACA</span>
-              <button data-clear="ruta_placa" class="text-[10px] text-slate-400 hover:text-rose-600" title="Quitar filtro">✕</button>
-            </div>
-            <div id="slicerPlaca" class="space-y-1 max-h-56 overflow-y-auto pr-0.5"></div>
-          </div>
+          <div id="slicerPicking" class="space-y-1 max-h-56 overflow-y-auto pr-0.5"></div>
         </div>
       </div>
     </div>
@@ -290,6 +283,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

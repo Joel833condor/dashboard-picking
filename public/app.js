@@ -11,7 +11,6 @@ let filterOptions = {
   planillas: [],
   fechas_pk: [],
   pickings: [],
-  placas: [],
 };
 
 const state = {
@@ -24,7 +23,6 @@ const state = {
   planilla: [],
   picking_fecha_pk: [],
   picking_pk: [],
-  ruta_placa: [],
   q: "",
 };
 
@@ -127,7 +125,6 @@ function renderAllSlicers() {
   renderSlicerButtons("slicerPlanilla", filterOptions.planillas, "planilla", (x) => x, "bg-sky-500 text-white border-sky-600", true);
   renderSlicerButtons("slicerFechaPk", filterOptions.fechas_pk, "picking_fecha_pk", fmtDatePe, "bg-sky-500 text-white border-sky-600", true);
   renderSlicerButtons("slicerPicking", filterOptions.pickings, "picking_pk", (x) => x, "bg-sky-500 text-white border-sky-600", true);
-  renderSlicerButtons("slicerPlaca", filterOptions.placas, "ruta_placa", (x) => x, "bg-sky-500 text-white border-sky-600", true);
 }
 
 function renderStatusTipo(rows) {
@@ -450,6 +447,12 @@ document.getElementById("btnClearAll").addEventListener("click", () => {
   currentOffset = 0;
   renderAllSlicers();
   loadData();
+});
+
+document.getElementById("btnToggleSlicers").addEventListener("click", (e) => {
+  const grid = document.getElementById("topSlicersGrid");
+  const hidden = grid.classList.toggle("hidden");
+  e.target.textContent = hidden ? "▼ Mostrar filtros" : "▲ Ocultar filtros";
 });
 
 document.getElementById("btnRefresh").addEventListener("click", initDashboard);
